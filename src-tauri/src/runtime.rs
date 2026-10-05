@@ -383,10 +383,13 @@ impl Service {
             .status
             .error
             .as_ref()
-            .is_some_and(|e| e.code == "largeFiles")
+            .is_some_and(|e| matches!(e.code.as_str(), "largeFiles" | "nestedRepositories"))
         {
-            self.status.error = None;
-            self.auto_paused = false;
+            let r = git::open(&mapping.folder)?;
+            self.status.error = git::preflight(&r, &mapping, false)
+                .and_then(|_| git::validate_upload_files(&r))
+                .err();
+            self.auto_paused = self.status.error.is_some();
         }
         self.scan()?;
         Ok(result)
@@ -450,6 +453,7 @@ impl Service {
                     "idle" => "All changes synced",
                     "backup" => "Backing up local files",
                     "stash" => "Preserving local changes",
+                    "ignoreCommit" => "Saving ignore rules",
                     "fetch" | "retryFetch" => "Fetching cloud changes",
                     "integrate" | "retryIntegrate" => "Integrating cloud changes",
                     "apply" => "Restoring local changes",

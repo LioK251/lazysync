@@ -31,6 +31,7 @@ impl SyncEngine<'_> {
             original_head: git::head(&r),
             backup_ref: format!("refs/lazysync/backups/{id}/original"),
             stash_oid: None,
+            stash_base_head: None,
             expected: git::fingerprint(&r)?,
             in_flight: false,
             retries: 0,
@@ -65,7 +66,10 @@ impl SyncEngine<'_> {
                 if let Some(oid) = operation_stash(&mut r, &j.operation_id)? {
                     j.stash_oid = Some(oid);
                     self.storage.save_journal(&j)?;
-                    if git::dirty(&r)? || git::head(&r) != j.original_head {
+                    if git::dirty(&r)?
+                        || git::head(&r).as_ref()
+                            != j.stash_base_head.as_ref().or(j.original_head.as_ref())
+                    {
                         return Err(paused("The saved stash did not leave a clean, unchanged checkout. Preserve and reconcile your files in your Git client before using Finish Recovery."));
                     }
                     j.phase = "fetch".into();
@@ -188,6 +192,64 @@ impl SyncEngine<'_> {
                             }
                         }
                     }
+                    self.finish_step(&r, &mut j, "ignoreCommit")?;
+                }
+                "ignoreCommit" => {
+                    // Keep effective ignores in HEAD so stash cleanup cannot expose excluded files.
+                    let root = Path::new(&m.folder);
+                    if git::head(&r).is_some()
+                        && (!git::command(
+                            root,
+                            &[
+                                "diff",
+                                "--no-ext-diff",
+                                "--no-textconv",
+                                "HEAD",
+                                "--name-only",
+                                "--",
+                                ".gitignore",
+                            ],
+                            None,
+                        )?
+                        .is_empty()
+                            || !git::command(
+                                root,
+                                &[
+                                    "ls-files",
+                                    "--others",
+                                    "--exclude-standard",
+                                    "--",
+                                    ".gitignore",
+                                ],
+                                None,
+                            )?
+                            .is_empty())
+                    {
+                        let before = git::worktree_fingerprint(&r)?;
+                        git::command(root, &["add", "-A", "--", ".gitignore"], None)?;
+                        if git::worktree_fingerprint(&r)? != before {
+                            return Err(paused("Files changed while saving ignore rules. Review recovery before continuing."));
+                        }
+                        git::command(
+                            root,
+                            &[
+                                "commit",
+                                "--only",
+                                "-m",
+                                &format!(
+                                    "Save ignore rules from {}\n\nOperation: {}\n",
+                                    self.settings.device_name, j.operation_id
+                                ),
+                                "--",
+                                ".gitignore",
+                            ],
+                            Some(self.settings),
+                        )?;
+                        if git::worktree_fingerprint(&r)? != before {
+                            return Err(paused("Files changed while committing ignore rules. The commit and recovery backups are preserved."));
+                        }
+                    }
+                    j.stash_base_head = git::head(&r);
                     self.finish_step(&r, &mut j, "stash")?;
                 }
                 "stash" => {
@@ -210,7 +272,8 @@ impl SyncEngine<'_> {
                         self.storage.save_journal(&j)?;
                         if saved.is_err()
                             || j.stash_oid.is_none()
-                            || git::head(&r) != j.original_head
+                            || git::head(&r).as_ref()
+                                != j.stash_base_head.as_ref().or(j.original_head.as_ref())
                             || git::dirty(&r)?
                         {
                             return Err(AppError::new(

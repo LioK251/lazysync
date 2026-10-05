@@ -273,26 +273,73 @@ fn partial_stash_failure_records_saved_work_and_never_replays() {
 
 #[test]
 fn interrupted_successful_stash_is_found_by_operation_marker() {
+    for checkpoint in [false, true] {
+        let f = Fixture::new(true);
+        if checkpoint {
+            f.write(".gitignore", b"cache/\n");
+        }
+        f.write("new.txt", b"recover");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            f.engine().start(&f.mapping, |phase| {
+                if phase == "fetch" {
+                    panic!("interrupted after stash");
+                }
+            })
+        }));
+        let mut j = f.storage.journal().unwrap().unwrap();
+        j.phase = "stash".into();
+        j.in_flight = true;
+        j.stash_oid = None;
+        if checkpoint {
+            assert_ne!(j.stash_base_head, j.original_head);
+            let r = git::open(&f.folder).unwrap();
+            assert_eq!(
+                r.refname_to_id(&j.backup_ref).unwrap().to_string(),
+                j.original_head.as_ref().unwrap().as_str()
+            );
+            f.storage.save_journal(&j).unwrap();
+        } else {
+            let mut legacy = serde_json::to_value(&j).unwrap();
+            legacy.as_object_mut().unwrap().remove("stashBaseHead");
+            f.storage.write("recovery.json", &legacy).unwrap();
+        }
+        f.engine().resume(&f.mapping, |_| {}).unwrap();
+        assert_eq!(
+            fs::read(Path::new(&f.folder).join("new.txt")).unwrap(),
+            b"recover"
+        );
+        assert!(f.storage.journal().unwrap().is_none());
+    }
+}
+
+#[test]
+fn interrupted_ignore_commit_is_not_replayed() {
     let f = Fixture::new(true);
-    f.write("new.txt", b"recover");
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    f.write(".gitignore", b"cache/\n");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         f.engine().start(&f.mapping, |phase| {
-            if phase == "fetch" {
-                panic!("interrupted after stash");
+            if phase == "stash" {
+                panic!("interrupted after ignore commit");
             }
         })
     }));
+    assert!(stopped.is_err());
     let mut j = f.storage.journal().unwrap().unwrap();
-    j.phase = "stash".into();
+    let head = git::head(&git::open(&f.folder).unwrap());
+    assert_ne!(head, j.original_head);
+    j.phase = "ignoreCommit".into();
     j.in_flight = true;
-    j.stash_oid = None;
     f.storage.save_journal(&j).unwrap();
-    f.engine().resume(&f.mapping, |_| {}).unwrap();
+    let before = fs::read(f.storage.root.join("recovery.json")).unwrap();
     assert_eq!(
-        fs::read(Path::new(&f.folder).join("new.txt")).unwrap(),
-        b"recover"
+        f.engine().resume(&f.mapping, |_| {}).unwrap_err().code,
+        "ambiguousRecovery"
     );
-    assert!(f.storage.journal().unwrap().is_none());
+    assert_eq!(git::head(&git::open(&f.folder).unwrap()), head);
+    assert_eq!(
+        fs::read(f.storage.root.join("recovery.json")).unwrap(),
+        before
+    );
 }
 #[test]
 fn divergence_rebases_and_preserves_local_commit_backup() {
@@ -454,6 +501,7 @@ fn external_branch_changes_and_hooks_are_blocked() {
 fn recovery_at_every_boundary_is_durable() {
     for boundary in [
         "backup",
+        "ignoreCommit",
         "stash",
         "fetch",
         "integrate",
@@ -935,6 +983,119 @@ fn incoming_lfs_and_local_submodules_are_blocked() {
         f.engine().start(&f.mapping, |_| {}).unwrap_err().code,
         "submodules"
     );
+}
+
+#[test]
+fn saved_ignores_survive_stash_and_remote_integration() {
+    for tracked_ignore in [false, true] {
+        for remote_changed in [false, true] {
+            let f = Fixture::new(true);
+            f.cmd(&["config", "core.autocrlf", "false"]);
+            let root = Path::new(&f.folder);
+            if tracked_ignore {
+                f.write(".gitignore", b"cache/\n");
+                f.commit("original ignores");
+                f.push();
+            }
+            if remote_changed {
+                let peer = f.peer();
+                f.peer_commit(&peer, "remote.txt", b"cloud edit\n");
+            }
+            let nested = root.join("greenluma-manager-larpluma");
+            fs::create_dir(&nested).unwrap();
+            let inner = Repository::init(&nested).unwrap();
+            fs::write(nested.join("keep.txt"), b"nested project\n").unwrap();
+            git::command(&nested, &["add", "-A"], Some(&f.settings)).unwrap();
+            git::command(&nested, &["commit", "-m", "inner"], Some(&f.settings)).unwrap();
+            let inner_head = git::head(&inner);
+            let old = crate::ignore::settings(root).unwrap();
+            crate::ignore::save(
+                root,
+                vec!["/greenluma-manager-larpluma/".into()],
+                &old.revision,
+            )
+            .unwrap();
+            let saved = fs::read(root.join(".gitignore")).unwrap();
+            f.write("notes.txt", b"staged edit\n");
+            f.cmd(&["add", "--", "notes.txt"]);
+            f.write("new.txt", b"pending edit\n");
+            f.engine()
+                .start(&f.mapping, |phase| {
+                    if phase == "stash" {
+                        assert_eq!(
+                            git::command(root, &["diff", "--cached", "--name-only"], None).unwrap(),
+                            b"notes.txt\n"
+                        );
+                        let r = git::open(&f.folder).unwrap();
+                        let tree = r.head().unwrap().peel_to_tree().unwrap();
+                        assert_eq!(
+                            r.find_blob(tree.get_name(".gitignore").unwrap().id())
+                                .unwrap()
+                                .content(),
+                            saved
+                        );
+                        assert_eq!(
+                            r.find_blob(tree.get_name("notes.txt").unwrap().id())
+                                .unwrap()
+                                .content(),
+                            b"base\n"
+                        );
+                    }
+                })
+                .unwrap();
+            let r = git::open(&f.folder).unwrap();
+            assert_eq!(fs::read(root.join(".gitignore")).unwrap(), saved);
+            assert_eq!(fs::read(root.join("notes.txt")).unwrap(), b"staged edit\n");
+            assert_eq!(fs::read(root.join("new.txt")).unwrap(), b"pending edit\n");
+            assert_eq!(
+                fs::read(nested.join("keep.txt")).unwrap(),
+                b"nested project\n"
+            );
+            assert_eq!(git::head(&inner), inner_head);
+            assert!(!r.index().unwrap().iter().any(|e| e.mode == 0o160000));
+            assert!(!git::dirty(&r).unwrap());
+            assert_eq!(git::ahead_behind(&r, "main").unwrap(), (0, 0));
+            assert!(f.storage.journal().unwrap().is_none());
+            if remote_changed {
+                assert_eq!(fs::read(root.join("remote.txt")).unwrap(), b"cloud edit\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn saving_ignores_clears_only_resolved_validation_errors() {
+    let f = Fixture::new(true);
+    let nested = Path::new(&f.folder).join("nested");
+    fs::create_dir(&nested).unwrap();
+    Repository::init(&nested).unwrap();
+    fs::write(nested.join("keep.txt"), b"keep").unwrap();
+    let mut settings = f.settings.clone();
+    settings.repositories = vec![f.mapping.clone()];
+    settings.active_id = Some(f.mapping.remote.id.clone());
+    f.storage.save_settings(&settings).unwrap();
+    let mut service = crate::runtime::Service::new(
+        f.storage.clone(),
+        Arc::new(MemoryVault(std::sync::Mutex::new("secret".into()))),
+        GitHub::new().unwrap(),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    assert_eq!(
+        service.status.error.as_ref().unwrap().code,
+        "nestedRepositories"
+    );
+    let old = crate::ignore::settings(Path::new(&f.folder)).unwrap();
+    let saved = service.save_ignores(vec![], old.revision).unwrap();
+    assert_eq!(
+        service.status.error.as_ref().unwrap().code,
+        "nestedRepositories"
+    );
+    service
+        .save_ignores(vec!["/nested/".into()], saved.revision)
+        .unwrap();
+    assert!(service.status.error.is_none());
+    assert_eq!(service.status.phase, "idle");
 }
 
 #[test]

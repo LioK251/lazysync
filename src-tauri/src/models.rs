@@ -284,6 +284,8 @@ pub struct Recovery {
     pub original_head: Option<String>,
     pub backup_ref: String,
     pub stash_oid: Option<String>,
+    #[serde(default)]
+    pub stash_base_head: Option<String>,
     pub expected: String,
     pub in_flight: bool,
     pub retries: u8,

@@ -27,6 +27,7 @@ let settings: Settings = {
   fetchIntervalSecs: 60,
   pendingSetup: null,
 };
+let ignorePatterns: string[] = [];
 let status: StatusSnapshot = {
   version: 1,
   sequence: 1,
@@ -116,7 +117,11 @@ export async function callPreview(
       return filePreview(String(args?.path));
     }
     case 'get_ignore_settings':
-      return { patterns: [], existing: '*.log\n', revision: 'preview' };
+      return {
+        patterns: [...ignorePatterns],
+        existing: '*.log\n',
+        revision: 'preview',
+      };
     case 'get_folder_entries':
       return args?.directory
         ? [
@@ -166,8 +171,9 @@ export async function callPreview(
             },
           ];
     case 'save_ignore_settings':
+      ignorePatterns = [...(args?.patterns as string[])];
       return {
-        patterns: args?.patterns,
+        patterns: [...ignorePatterns],
         existing: '*.log\n',
         revision: 'preview',
       };

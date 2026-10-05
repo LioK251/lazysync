@@ -1,9 +1,9 @@
-lazysync 0.2.7 fixes Windows sync failures while another process uses a project folder.
+lazysync 0.2.8 fixes saved ignore rules reverting during sync.
 
-- Save local changes with native Git, avoiding libgit2's `Os/GenericError` when a terminal or development server uses a nested folder as its working directory.
-- Record the saved stash even if locked files prevent cleanup. Sync pauses with recovery instructions instead of continuing with a partially cleaned checkout.
-- Recover interrupted successful stashes by their operation marker. Existing user stashes and recovery backups remain protected.
-- Release builds support the repository's current visibility and publish only after all platform installers succeed.
+- Commit changed `.gitignore` rules before stashing other files. This separate ignore-rules commit keeps excluded folders ignored throughout stash cleanup and prevents false recovery failures for ignored nested repositories.
+- Clear resolved nested-repository and oversized-file warnings after saving valid ignore rules.
+- Preserve other staged files when committing ignore rules. Recovery records retain both the original backup and the HEAD used for the stash, including compatibility with older recovery records.
+- Keep existing stashes, recovery backups, and nested repository histories intact. Genuine locked-file failures still pause safely for recovery.
 
 The resizable windows, saved window sizes, Local/Cloud comparison, ignored-file settings, and previous sync safety fixes are included.
 

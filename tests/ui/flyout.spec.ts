@@ -283,6 +283,20 @@ test('ignore settings support folder browsing, presets, and safe save', async ({
   await expect(
     page.getByText('Ignore rules saved.', { exact: true }),
   ).toBeVisible();
+  const saved = await page.getByLabel('Ignore patterns').inputValue();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Sync Now', exact: true }).click();
+  await expect(
+    page.getByText('All changes synced', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page
+    .getByText('Repository settings · ignored files', { exact: true })
+    .click();
+  await expect(page.getByLabel('Ignore patterns')).toHaveValue(saved);
+  await expect(
+    page.getByRole('checkbox', { name: 'Ignore node_modules', exact: true }),
+  ).toBeChecked();
 });
 test('settings, automation, and focus are keyboard accessible', async ({
   page,
