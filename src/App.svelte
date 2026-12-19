@@ -205,8 +205,7 @@
                 onclick={() => compare(true)}
                 disabled={operating || status.recovery}
                 aria-expanded={comparisonOpen}
-                ><Icon name="difference" size={17} /><span
-                  >Difference checker</span
+                ><Icon name="difference" size={17} /><span>Diff Checker</span
                 ><Icon name="right" size={15} /></button
               >
               <button onclick={() => (panel = 'history')} disabled={operating}

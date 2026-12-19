@@ -23,6 +23,14 @@ async function mockNative(page: Page, mac = false) {
         const modulePath = '/src/lib/preview.ts';
         const fixture = await import(modulePath);
         const mode = location.search;
+        if (mode.includes('history') && command === 'get_history') {
+          return Array.from({ length: 20 }, (_, i) => ({
+            oid: i.toString().padStart(40, '0'),
+            summary: 'Update field notes ' + (20 - i),
+            author: 'Morgan',
+            timestamp: new Date(Date.now() - i * 3600000).toISOString(),
+          }));
+        }
         if (mode.includes('long') && command === 'get_settings') {
           const settings = await fixture.callPreview(command, args);
           settings.repositories[0].remote.fullName =
@@ -116,11 +124,9 @@ test('compact flyout, pending diff, history, and sync feedback', async ({
   ).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('flyout.png') });
   await page.setViewportSize({ width: 1120, height: 640 });
-  await page
-    .getByRole('button', { name: 'Difference checker', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Diff Checker', exact: true }).click();
   await expect(
-    page.getByRole('region', { name: 'Difference checker', exact: true }),
+    page.getByRole('region', { name: 'Diff Checker', exact: true }),
   ).toBeVisible();
   await expect(
     page.locator('.code-cell code span[style]').first(),
@@ -210,11 +216,9 @@ test('resized flyout and dialogs fill the window and keep the grip reachable', a
   ).toHaveValue('C:\\hard drive\\Scripts');
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1380, height: 780 });
-  await page
-    .getByRole('button', { name: 'Difference checker', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Diff Checker', exact: true }).click();
   await expect(
-    page.getByRole('region', { name: 'Difference checker', exact: true }),
+    page.getByRole('region', { name: 'Diff Checker', exact: true }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Sync panel' }).click();
   await expect(page.locator('.flyout')).toHaveCSS('width', '300px');
@@ -509,7 +513,7 @@ test('macOS header keeps native controls clear across views', async ({
   await expect(page.locator('.panel-header')).toHaveCSS('padding-left', '88px');
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 900, height: 500 });
-  await page.getByText('Difference checker', { exact: true }).click();
+  await page.getByText('Diff Checker', { exact: true }).click();
   await expect(page.locator('.comparison-header')).toHaveCSS(
     'padding-left',
     '88px',
@@ -524,7 +528,10 @@ test('search, page and navigate syntax-colored word changes in large checkouts',
   await mockNative(page);
   await page.setViewportSize({ width: 1120, height: 640 });
   await page.goto('/?large');
-  await page.getByText('Difference checker', { exact: true }).click();
+  await page.getByText('Diff Checker', { exact: true }).click();
+  await expect(page.locator('.comparison-footer')).not.toContainText(
+    /Added|Removed/,
+  );
   await expect(page.locator('.comparison-file')).toHaveCount(100);
   await page.getByRole('button', { name: 'Next files' }).click();
   await expect(page.locator('.file-count')).toHaveText('101–200 of 729 files');
@@ -600,16 +607,49 @@ test.describe('release screenshots', () => {
     ).toEqual([0, 0]);
     await page.screenshot({ path: test.info().outputPath('flyout.png') });
     await page.setViewportSize({ width: 1120, height: 580 });
-    await page.getByRole('button', { name: 'Difference checker' }).click();
+    await page.getByRole('button', { name: 'Diff Checker' }).click();
     await expect(page.locator('.word-change').first()).toBeVisible();
     await page.screenshot({
       path: test.info().outputPath('difference-checker.png'),
     });
-    await page
-      .getByRole('button', { name: 'Close difference checker' })
-      .click();
+    await page.getByRole('button', { name: 'Close Diff Checker' }).click();
     await expect(
-      page.getByRole('button', { name: 'Difference checker' }),
+      page.getByRole('button', { name: 'Diff Checker' }),
     ).toBeFocused();
   });
+});
+
+test('compact history has a slim scrollbar and supports wheel and keyboard scrolling', async ({
+  page,
+}) => {
+  await mockNative(page);
+  await page.goto('/?history');
+  await page.getByRole('button', { name: 'History' }).click();
+  const list = page.locator('.panel-body');
+  await expect(list.locator('.commit-row')).toHaveCount(20);
+  expect(
+    await list.evaluate(
+      (el) => getComputedStyle(el, '::-webkit-scrollbar').width,
+    ),
+  ).toBe('10px');
+  expect(
+    await list.evaluate(
+      (el) => getComputedStyle(el, '::-webkit-scrollbar-button').display,
+    ),
+  ).toBe('none');
+  await list.hover();
+  await page.mouse.wheel(0, 350);
+  await expect
+    .poll(() => list.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await list.locator('.commit-row').last().focus();
+  await expect(list.locator('.commit-row').last()).toBeInViewport();
+  await page.keyboard.press('Tab');
+  await expect(
+    page.getByRole('button', { name: 'Next', exact: true }),
+  ).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Next', exact: true }),
+  ).toBeInViewport();
+  await page.screenshot({ path: test.info().outputPath('history.png') });
 });

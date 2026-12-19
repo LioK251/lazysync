@@ -163,15 +163,15 @@
 </script>
 
 <svelte:window onkeydown={keys} />
-<section class="difference-checker" aria-label="Difference checker">
+<section class="difference-checker" aria-label="Diff Checker">
   <header class="comparison-header" data-tauri-drag-region>
     <button
       class="icon-button"
-      aria-label="Close difference checker"
+      aria-label="Close Diff Checker"
       title="Back to sync (Esc)"
       onclick={onclose}><Icon name="back" size={18} /></button
     >
-    <h2 data-tauri-drag-region>Difference checker</h2>
+    <h2 data-tauri-drag-region>Diff Checker</h2>
     <span class="comparison-caption" data-tauri-drag-region>
       {#if list}Checked {new Date(list.checkedAt).toLocaleTimeString([], {
           hour: '2-digit',
@@ -418,9 +418,7 @@
       </div>
     </div>{/if}
   <div class="comparison-footer" inert={syncPanel && narrow.current}>
-    <span
-      ><b class="localOnly">+ Added</b><b class="cloudOnly">− Removed</b></span
-    >
+    <span><Icon name="lock" size={14} />Read-only</span>
     <div class="change-nav">
       <button
         aria-label="Previous change"
@@ -440,6 +438,5 @@
         onclick={() => jump(1)}>↓</button
       >
     </div>
-    <span>Read-only</span>
   </div>
 </section>

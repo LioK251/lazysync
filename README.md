@@ -11,7 +11,7 @@
   <p><strong><a href="#download">Download</a></strong> &nbsp; · &nbsp; <a href="#first-sync">First sync</a> &nbsp; · &nbsp; <a href="#recovery">Recovery</a> &nbsp; · &nbsp; <a href="docs/RELEASE_NOTES.md">What's new</a></p>
 </div>
 
-[![The Difference checker shows local and cloud TypeScript side by side, with changed words highlighted in green and red.](docs/difference-checker.png)](docs/difference-checker.png)
+[![The Diff Checker shows local and cloud TypeScript side by side, with changed words highlighted in green and red.](docs/difference-checker.png)](docs/difference-checker.png)
 
 ## Download
 
@@ -29,7 +29,7 @@ Install [Git](https://git-scm.com/downloads) first. On Windows, run the installe
 
 1. **Connect GitHub.** Open Settings, paste a personal access token and confirm your device name and commit identity.
 2. **Choose a folder.** Clone a repository into an empty folder, connect an existing checkout or create a personal private repository.
-3. **Review changes.** Check ignored files in Settings. Open the Difference checker to see what differs from GitHub.
+3. **Review changes.** Check ignored files in Settings. Open the Diff Checker to see what differs from GitHub.
 4. **Select Sync Now.** lazysync fetches incoming changes, integrates them, commits local edits and verifies the push.
 
 Automatic sync starts off. Enable it after file changes or after 30 seconds of inactivity. Only the selected repository is watched.

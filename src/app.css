@@ -27,6 +27,35 @@
 body {
   margin: 0;
 }
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #646464;
+    background-clip: padding-box;
+    border: 3px solid transparent;
+    border-radius: 10px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #939393;
+    border-width: 2px;
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: #bbb;
+  }
+  .panel-body::-webkit-scrollbar-track {
+    margin-block: 4px 24px;
+  }
+}
 button,
 input,
 select,
@@ -203,7 +232,6 @@ textarea {
   color: var(--muted);
 }
 .content {
-  scrollbar-width: thin;
   padding: 8px 16px 0;
   flex: 1;
   min-height: 0;
@@ -1140,6 +1168,7 @@ pre {
 }
 .comparison-footer {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   padding: 6px 24px 6px 16px;
   font-size: 12px;
@@ -1163,12 +1192,6 @@ pre {
   min-width: 28px;
   padding: 0;
   font-size: 15px;
-}
-.comparison-footer {
-  align-items: center;
-}
-.comparison-footer b {
-  font-weight: 500;
 }
 .spin {
   animation: spin 1.2s linear infinite;
