@@ -2,6 +2,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { onDestroy } from 'svelte';
   import { call, mac } from '../lib/api';
+  const instructions = $props.id();
   let error = $state('');
   let pointer: { id: number; x: number; y: number } | null = null;
   let queuedWidth = 0;
@@ -88,11 +89,14 @@
 </script>
 
 {#if error}<p class="resize-error" role="status">{error}</p>{/if}
+<span hidden id={instructions}
+  >Drag or use the arrow keys to resize. Hold Shift for larger steps.</span
+>
 <button
   type="button"
   class="resize-grip"
   aria-label="Resize window"
-  title="Drag to resize. Arrow keys resize; Shift resizes faster."
+  aria-describedby={instructions}
   onpointerdown={drag}
   onpointermove={move}
   onpointerup={stop}

@@ -237,6 +237,9 @@ test('native resize commands support mouse, keyboard, dialog sizing, and saving 
   await mockNative(page);
   await page.goto('/');
   const grip = page.getByRole('button', { name: 'Resize window', exact: true });
+  await grip.hover();
+  await expect(grip).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(grip).not.toHaveAttribute('title');
   await grip.click();
   await grip.press('ArrowRight');
   await grip.press('Shift+ArrowDown');

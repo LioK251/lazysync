@@ -78,11 +78,11 @@ button {
     background 0.15s,
     border-color 0.15s;
 }
-button:hover:not(:disabled) {
+button:hover:not(:disabled, .resize-grip) {
   background: #292929;
   border-color: #626262;
 }
-button:active:not(:disabled) {
+button:active:not(:disabled, .resize-grip) {
   background: #333;
 }
 button:disabled {
