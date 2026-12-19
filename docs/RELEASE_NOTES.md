@@ -1,4 +1,4 @@
-# lazysync 0.2.10
+# lazysync 0.2.9
 
 - Sync now copies only changed files. A clean checkout creates no file copies. After GitHub verification, lazysync removes temporary copies from that successful sync. Older backups, interrupted work, conflict copies and Git history stay intact.
 - The compact window now starts at 300 × 360. Both views remember their own size. This upgrade resets the compact size once and keeps your saved checker dimensions.

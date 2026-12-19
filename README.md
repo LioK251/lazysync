@@ -17,9 +17,9 @@
 
 | Platform | Installer |
 | --- | --- |
-| Windows x64 | [Setup EXE](https://github.com/LioK251/lazysync/releases/download/v0.2.10/lazysync_0.2.10_x64-setup.exe) · [MSI](https://github.com/LioK251/lazysync/releases/download/v0.2.10/lazysync_0.2.10_x64_en-US.msi) |
-| macOS · Apple silicon | [Download ARM64 DMG](https://github.com/LioK251/lazysync/releases/download/v0.2.10/lazysync_0.2.10_aarch64.dmg) |
-| macOS · Intel | [Download x64 DMG](https://github.com/LioK251/lazysync/releases/download/v0.2.10/lazysync_0.2.10_x64.dmg) |
+| Windows x64 | [Setup EXE](https://github.com/LioK251/lazysync/releases/download/v0.2.9/lazysync_0.2.9_x64-setup.exe) · [MSI](https://github.com/LioK251/lazysync/releases/download/v0.2.9/lazysync_0.2.9_x64_en-US.msi) |
+| macOS · Apple silicon | [Download ARM64 DMG](https://github.com/LioK251/lazysync/releases/download/v0.2.9/lazysync_0.2.9_aarch64.dmg) |
+| macOS · Intel | [Download x64 DMG](https://github.com/LioK251/lazysync/releases/download/v0.2.9/lazysync_0.2.9_x64.dmg) |
 
 Install [Git](https://git-scm.com/downloads) first. On Windows, run the installer. On macOS, open the disk image and drag lazysync to Applications. Unsigned builds may trigger a system warning. Check the [official release](https://github.com/LioK251/lazysync/releases/latest) before installing.
 
@@ -127,7 +127,7 @@ Rust tests use temporary checkouts and bare remotes; GitHub requests use a local
 
 Use `npm run tauri build -- --bundles nsis,msi` on Windows or `npm run tauri build -- --bundles dmg` on macOS. Bundles appear in `src-tauri/target/release/bundle`.
 
-Tag `v0.2.10` to run release CI. It verifies the version, creates a draft release, builds Windows x64 `.exe`/`.msi` and Apple Silicon/Intel `.dmg`, attaches artifacts, and publishes only after every platform succeeds. Repository visibility is unchanged. See [Tauri distribution](https://v2.tauri.app/distribute/) and [Tauri GitHub Action](https://github.com/tauri-apps/tauri-action).
+Tag `v0.2.9` to run release CI. It verifies the version, creates a draft release, builds Windows x64 `.exe`/`.msi` and Apple Silicon/Intel `.dmg`, attaches artifacts, and publishes only after every platform succeeds. Repository visibility is unchanged. See [Tauri distribution](https://v2.tauri.app/distribute/) and [Tauri GitHub Action](https://github.com/tauri-apps/tauri-action).
 
 ### Optional signing
 
