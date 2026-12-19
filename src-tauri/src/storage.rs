@@ -53,6 +53,71 @@ impl Storage {
     pub fn write<T: serde::Serialize>(&self, name: &str, data: &T) -> Result<()> {
         atomic_write(&self.root.join(name), &serde_json::to_vec_pretty(data)?)
     }
+    pub fn original_files(&self, r: &Recovery) -> Result<PathBuf> {
+        let unsafe_path = || {
+            AppError::new(
+                "path",
+                "Unexpected recovery folder.",
+                "Review the recovery files.",
+            )
+        };
+        if uuid::Uuid::parse_str(&r.operation_id)
+            .map(|id| id.to_string())
+            .as_deref()
+            != Ok(r.operation_id.as_str())
+        {
+            return Err(unsafe_path());
+        }
+        let mut path = fs::canonicalize(&self.root)?;
+        for part in ["recovery", &r.operation_id, "original-files"] {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if meta.file_attributes() & 0x400 != 0 {
+                            return Err(unsafe_path());
+                        }
+                    }
+                    if !meta.is_dir() || fs::canonicalize(&path)? != path {
+                        return Err(unsafe_path());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(path)
+    }
+    pub fn remove_verified_copies(&self, r: &Recovery) -> Result<()> {
+        if !r.temporary_copies
+            || !r.completed
+            || r.phase != "cleanup"
+            || r.in_flight
+            || !r.conflicts.is_empty()
+        {
+            return Ok(());
+        }
+        let path = self.original_files(r)?;
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let checkout = fs::canonicalize(&r.folder)?;
+        if path.starts_with(&checkout) || checkout.starts_with(&path) {
+            return Err(AppError::new(
+                "path",
+                "Backup overlaps the checkout.",
+                "Review the recovery folder.",
+            ));
+        }
+        fs::remove_dir_all(&path)?;
+        // Conflict copies live beside original-files. Only remove an empty parent.
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+        Ok(())
+    }
     pub fn conflict_folder(&self, r: &Recovery) -> Result<PathBuf> {
         let p = self.root.join("recovery").join(&r.operation_id);
         fs::create_dir_all(&p)?;
@@ -64,6 +129,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .ok_or_else(|| AppError::new("path", "Invalid data path.", "Choose a valid folder."))?;
     fs::create_dir_all(parent)?;
+    // tempfile passes both names directly to MoveFileExW, which needs verbatim long paths.
+    #[cfg(windows)]
+    let parent = fs::canonicalize(parent)?;
+    #[cfg(windows)]
+    let path = parent.join(
+        path.file_name()
+            .ok_or_else(|| AppError::new("path", "Missing filename.", "Choose a file."))?,
+    );
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;

@@ -1,33 +1,30 @@
 <script lang="ts">
-  import Icon from './Icon.svelte';
   import type { StatusSnapshot } from '../lib/models';
-  import { tone } from '../lib/format';
+  import { relative, tone } from '../lib/format';
   let { status }: { status: StatusSnapshot } = $props();
   let color = $derived(tone(status));
 </script>
 
-<div class="status-block {color}" aria-live="polite" aria-atomic="true">
-  <div class="status-icon">
-    {#if color === 'green'}<Icon
-        name="check"
-        size={25}
-      />{:else if color === 'red'}<Icon name="warning" size={25} />{:else}<Icon
-        name="sync"
-        size={25}
-      />{/if}
-  </div>
-  <div>
+<div class="status-block" aria-live="polite" aria-atomic="true">
+  <div class="status-summary">
+    <span class="status-light {color}"></span>
     <strong>{status.label}</strong>
-    <p>
-      {status.recovery
-        ? 'Automation paused · your backups are safe'
-        : status.connectivity === 'unavailable'
-          ? 'Connection unavailable · changes stay local'
-          : status.ahead || status.behind
-            ? `${status.ahead} ahead · ${status.behind} behind origin`
-            : color === 'green'
-              ? 'Your local folder is up to date'
-              : 'Local changes are ready to upload'}
-    </p>
+    {#if status.phase === 'idle' && !status.recovery}
+      <time
+        aria-label={'Last synced ' + relative(status.lastSync)}
+        title={status.lastSync ?? 'Not synced yet'}
+        >{relative(status.lastSync)}</time
+      >
+    {/if}
+  </div>
+  {#if status.connectivity === 'unavailable'}
+    <p>Offline · changes stay local</p>
+  {:else if status.ahead || status.behind}
+    <p>{status.ahead} ahead · {status.behind} behind origin</p>
+  {/if}
+  <div class="change-counts">
+    <span><b>{status.changes.added}</b> added</span>
+    <span><b>{status.changes.modified}</b> edited</span>
+    <span><b>{status.changes.deleted}</b> removed</span>
   </div>
 </div>

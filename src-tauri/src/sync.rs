@@ -37,6 +37,8 @@ impl SyncEngine<'_> {
             retries: 0,
             conflicts: vec![],
             completed: false,
+            temporary_copies: true,
+            last_error: None,
         };
         self.storage.save_journal(&j)?;
         self.run(m, j, &mut emit)
@@ -46,15 +48,11 @@ impl SyncEngine<'_> {
             .storage
             .journal()?
             .ok_or_else(|| paused("No recovery operation exists."))?;
-        if j.repository_id != m.remote.id || j.folder != m.folder || j.branch != m.branch {
+        if !matches_checkout(&j, m) {
             return Err(paused("Recovery belongs to a different checkout."));
         }
         let r = git::open(&m.folder)?;
-        git::preflight(
-            &r,
-            m,
-            r.path().join("rebase-merge").exists() || r.path().join("rebase-apply").exists(),
-        )?;
+        git::preflight(&r, m, recovering_rebase(&r, &j))?;
         if j.conflicts.iter().any(|c| !c.resolved) || r.index()?.has_conflicts() {
             return Err(paused("Resolve every file before continuing."));
         }
@@ -100,9 +98,7 @@ impl SyncEngine<'_> {
                 self.check(&r, &j)?;
                 j.conflicts.clear();
                 self.finish_step(&r, &mut j, "commit")?;
-            } else if j.in_flight
-                && ["fetch", "push", "verify", "cleanup", "backup"].contains(&j.phase.as_str())
-            {
+            } else if j.in_flight && repeatable(&j.phase) {
                 // These steps are safe to repeat; push acceptance is independently verified.
                 j.in_flight = false;
                 self.storage.save_journal(&j)?;
@@ -133,6 +129,7 @@ impl SyncEngine<'_> {
     }
     fn begin_step(&self, r: &Repository, j: &mut Recovery) -> Result<()> {
         self.check(r, j)?;
+        j.last_error = None;
         j.in_flight = true;
         self.storage.save_journal(j)
     }
@@ -154,45 +151,64 @@ impl SyncEngine<'_> {
             self.begin_step(&r, &mut j)?;
             match j.phase.as_str() {
                 "backup" => {
-                    if let Some(oid) = &j.original_head {
-                        r.reference(
-                            &j.backup_ref,
-                            Oid::from_str(oid)?,
-                            false,
-                            "lazysync recovery backup",
-                        )
-                        .or_else(|e| {
-                            if e.code() == git2::ErrorCode::Exists {
-                                r.find_reference(&j.backup_ref)
-                            } else {
-                                Err(e)
-                            }
-                        })?;
+                    let original = j.original_head.as_deref().map(Oid::from_str).transpose()?;
+                    if let Some(oid) = original {
+                        preserve_ref(&r, &j.backup_ref, oid)?;
                     }
-                    // Preserve raw pending files even on an unborn branch before any Git mutation.
-                    let folder = self.storage.conflict_folder(&j)?.join("original-files");
-                    let paths = git::command(
-                        Path::new(&m.folder),
-                        &[
-                            "ls-files",
-                            "--cached",
-                            "--others",
-                            "--exclude-standard",
-                            "-z",
-                        ],
-                        None,
-                    )?;
-                    for p in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-                        let name = String::from_utf8_lossy(p);
-                        let from = git::safe_path(Path::new(&m.folder), &name)?;
-                        if from.is_file() {
-                            let to = folder.join(name.as_ref());
-                            if !to.exists() {
-                                atomic_write(&to, &fs::read(from)?)?;
-                            }
+                    // A staged version can differ from both HEAD and the file on disk.
+                    // Keep its Git tree reachable after the app stash is dropped.
+                    let mut index = r.index()?;
+                    if !index.is_empty() {
+                        let staged = index.write_tree()?;
+                        let base = original
+                            .map(|id| r.find_commit(id).map(|c| c.tree_id()))
+                            .transpose()?;
+                        if Some(staged) != base {
+                            preserve_ref(
+                                &r,
+                                &format!("refs/lazysync/backups/{}/index", j.operation_id),
+                                staged,
+                            )?;
                         }
                     }
-                    self.finish_step(&r, &mut j, "ignoreCommit")?;
+                    // Preserve raw pending files even on an unborn branch before any Git mutation.
+                    let paths = git::pending_files(Path::new(&m.folder))?;
+                    let total = paths.len();
+                    let folder = self.storage.original_files(&j)?;
+                    for (i, name) in paths.iter().enumerate() {
+                        let copy = || -> Result<()> {
+                            let from = git::safe_path(Path::new(&m.folder), name)?;
+                            let to = git::safe_path(&folder, name)?;
+                            match fs::metadata(&from) {
+                                Ok(meta) if meta.is_file() => {
+                                    if to.try_exists()? {
+                                        if !to.is_file() || fs::read(&to)? != fs::read(&from)? {
+                                            return Err(paused(
+                                                "The partial backup differs from the current file.",
+                                            ));
+                                        }
+                                    } else {
+                                        atomic_write(&to, &fs::read(&from)?)?;
+                                    }
+                                }
+                                Ok(_) => (),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                                Err(e) => return Err(e.into()),
+                            }
+                            Ok(())
+                        };
+                        copy().map_err(|e| AppError::new("backupFailed", format!("Could not back up {name}. {}", e.message), "Check permissions, available space and open files. Retry the backup or cancel it to review your files."))?;
+                        if i % 25 == 0 || i + 1 == total {
+                            emit(&format!(
+                                "backup:Backing up changed files · {} / {total}",
+                                i + 1
+                            ));
+                        }
+                    }
+                    self.check(&r, &j)?;
+                    j.phase = "ignoreCommit".into();
+                    j.in_flight = false;
+                    self.storage.save_journal(&j)?;
                 }
                 "ignoreCommit" => {
                     // Keep effective ignores in HEAD so stash cleanup cannot expose excluded files.
@@ -443,7 +459,14 @@ impl SyncEngine<'_> {
                     j.completed = true;
                     j.in_flight = false;
                     self.storage.save_journal(&j)?;
-                    emit("idle");
+                    if j.temporary_copies
+                        && git::head(&r).is_some()
+                        && self.storage.remove_verified_copies(&j).is_err()
+                    {
+                        emit("idle:Synced. Temporary copies could not be removed.");
+                    } else {
+                        emit("idle");
+                    }
                     return Ok(());
                 }
                 _ => return Err(paused("Unrecognized recovery phase.")),
@@ -626,20 +649,138 @@ pub fn resolve(storage: &Storage, path: &str, choice: &str) -> Result<()> {
     }
     storage.save_journal(&j)
 }
-pub fn finish_manual_recovery(storage: &Storage) -> Result<()> {
-    let mut j = storage
-        .journal()?
-        .ok_or_else(|| paused("No interrupted sync exists."))?;
+fn preserve_ref(r: &Repository, name: &str, oid: Oid) -> Result<()> {
+    match r.reference(name, oid, false, "lazysync recovery backup") {
+        Ok(_) => Ok(()),
+        Err(e) if e.code() == git2::ErrorCode::Exists && r.refname_to_id(name)? == oid => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+fn matches_checkout(j: &Recovery, m: &RepositoryMapping) -> bool {
+    j.repository_id == m.remote.id
+        && crate::paths::same_folder(&j.folder, &m.folder)
+        && j.branch == m.branch
+}
+fn repeatable(phase: &str) -> bool {
+    matches!(phase, "fetch" | "push" | "verify" | "cleanup" | "backup")
+}
+fn recovering_rebase(r: &Repository, j: &Recovery) -> bool {
+    j.in_flight
+        && matches!(j.phase.as_str(), "integrate" | "retryIntegrate")
+        && !j.conflicts.is_empty()
+        && (r.path().join("rebase-merge").exists() || r.path().join("rebase-apply").exists())
+}
+pub fn verify_manual_finish(j: &Recovery) -> Result<Repository> {
     let r = git::open(&j.folder)?;
-    if r.state() != git2::RepositoryState::Clean || r.index()?.has_conflicts() {
+    if r.state() != git2::RepositoryState::Clean
+        || r.index()?.has_conflicts()
+        || r.path().join("index.lock").try_exists()?
+    {
         return Err(paused(
             "Finish the Git operation and resolve all conflicts in your Git client first.",
         ));
     }
-    // This explicitly acknowledges manual recovery; never removes a stash or backup reference.
-    j.completed = true;
-    j.in_flight = false;
-    storage.save_journal(&j)
+    Ok(r)
+}
+pub fn verify_cancel(j: &Recovery, m: &RepositoryMapping) -> Result<()> {
+    if j.phase != "backup"
+        || !matches_checkout(j, m)
+        || j.completed
+        || j.retries != 0
+        || !j.conflicts.is_empty()
+        || j.stash_oid.is_some()
+        || j.stash_base_head.is_some()
+        || j.backup_ref != format!("refs/lazysync/backups/{}/original", j.operation_id)
+    {
+        return Err(paused(
+            "Only an interrupted initial backup can be cancelled.",
+        ));
+    }
+    let mut r = verify_manual_finish(j)?;
+    let backup_ok = match r.refname_to_id(&j.backup_ref) {
+        Ok(oid) => Some(oid.to_string()) == j.original_head,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => true,
+        Err(e) => return Err(e.into()),
+    };
+    if !backup_ok
+        || git::branch(&r)? != j.branch
+        || git::head(&r) != j.original_head
+        || operation_stash(&mut r, &j.operation_id)?.is_some()
+    {
+        return Err(paused(
+            "The checkout, backup reference or saved stash needs manual review.",
+        ));
+    }
+    Ok(())
+}
+pub fn recovery_status(j: Recovery, m: &RepositoryMapping) -> Result<RecoveryStatus> {
+    if !matches_checkout(&j, m) {
+        return Err(paused("Recovery belongs to a different checkout."));
+    }
+    let mut r = git::open(&j.folder)?;
+    let mut can_cancel = false;
+    let (can_resume, reason) = if j.conflicts.iter().any(|c| !c.resolved) {
+        (
+            false,
+            "Choose a version for each conflict before continuing.",
+        )
+    } else if r.index()?.has_conflicts()
+        || r.path().join("index.lock").try_exists()?
+        || (r.state() != git2::RepositoryState::Clean && !recovering_rebase(&r, &j))
+    {
+        (
+            false,
+            "Another Git operation or unresolved conflict needs attention.",
+        )
+    } else if j.phase == "backup" {
+        can_cancel = verify_cancel(&j, m).is_ok();
+        if !can_cancel {
+            (false, "The branch, backup or saved stash could not be verified. Review your checkout in Git.")
+        } else if git::fingerprint(&r).is_ok_and(|fp| fp == j.expected) {
+            (
+                true,
+                "The checkout is unchanged. You can resume the backup or cancel it.",
+            )
+        } else {
+            (false, "Files or the Git index changed or could not be verified. Cancel the interrupted backup to review your current files.")
+        }
+    } else if j.in_flight && j.phase == "stash" {
+        if operation_stash(&mut r, &j.operation_id)?.is_some()
+            && !git::dirty(&r)?
+            && git::head(&r).as_ref() == j.stash_base_head.as_ref().or(j.original_head.as_ref())
+        {
+            (
+                true,
+                "The saved changes were found. Resume to fetch the cloud version.",
+            )
+        } else {
+            (false, "The saved changes could not be verified. Inspect your stash and working files in Git.")
+        }
+    } else if j.in_flight
+        && !repeatable(&j.phase)
+        && (j.conflicts.is_empty() || (j.phase != "apply" && !recovering_rebase(&r, &j)))
+    {
+        (false, "A local Git change was interrupted. Verify your files and saved stash in Git before finishing recovery.")
+    } else if git::fingerprint(&r)? != j.expected {
+        (
+            false,
+            "Files, the index or HEAD changed. Reconcile your files and any saved stash in Git.",
+        )
+    } else {
+        (
+            true,
+            "The checkout matches the saved step. Continue to resume syncing.",
+        )
+    };
+    Ok(RecoveryStatus {
+        operation_id: j.operation_id,
+        phase: j.phase,
+        can_cancel,
+        can_resume,
+        reason: reason.into(),
+        conflicts: j.conflicts,
+        error: j.last_error,
+    })
 }
 fn operation_stash(r: &mut Repository, operation_id: &str) -> Result<Option<String>> {
     let marker = format!(": lazysync {operation_id}");

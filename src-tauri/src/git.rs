@@ -446,6 +446,44 @@ pub fn push_with_progress(
     result?;
     Ok(())
 }
+/// Porcelain without rename pairing gives one NUL-terminated record per path,
+/// even for an unborn HEAD. Do not refresh the index under the recovery fingerprint.
+pub fn pending_files(root: &Path) -> Result<Vec<String>> {
+    let output = command(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+        None,
+    )?;
+    let mut paths = Vec::new();
+    for entry in output.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let [index, worktree, b' ', path @ ..] = entry else {
+            return Err(AppError::new(
+                "status",
+                "Unexpected Git status output.",
+                "Review the checkout in Git.",
+            ));
+        };
+        if *worktree == b'D' || (*index == b'D' && *worktree == b' ') {
+            continue;
+        }
+        let name = std::str::from_utf8(path).map_err(|_| {
+            AppError::new(
+                "path",
+                "A backup filename is not valid UTF-8.",
+                "Review this checkout in Git.",
+            )
+        })?;
+        paths.push(name.to_owned());
+    }
+    Ok(paths)
+}
 pub fn counts(r: &Repository) -> Result<DiffCounts> {
     let mut opt = StatusOptions::new();
     opt.include_untracked(true).recurse_untracked_dirs(true);
@@ -741,16 +779,17 @@ pub fn diffs(r: &Repository, oid: Option<&str>) -> Result<Vec<FileDiff>> {
             }
         }
         binary |= delta.old_file().is_binary() || delta.new_file().is_binary();
-        if patch.contains("Binary files") {
+        if patch.lines().any(|line| line.starts_with("Binary files ")) {
             binary = true;
         }
-        if let Some(path) = delta.new_file().path() {
-            let local = r.workdir().unwrap().join(path);
-            if let Ok(mut file) = fs::File::open(local) {
-                use std::io::Read;
-                let mut buf = [0u8; 8192];
-                if let Ok(n) = file.read(&mut buf) {
-                    binary |= buf[..n].contains(&0);
+        if let Some(path) = delta.new_file().path().filter(|_| oid.is_none()) {
+            if let Ok(local) = safe_path(r.workdir().unwrap(), &path.to_string_lossy()) {
+                if let Ok(mut file) = fs::File::open(local) {
+                    use std::io::Read;
+                    let mut buf = [0u8; 8192];
+                    if let Ok(n) = file.read(&mut buf) {
+                        binary |= buf[..n].contains(&0);
+                    }
                 }
             }
         }
@@ -784,21 +823,22 @@ pub fn write_resolution(r: &Repository, name: &str, bytes: Option<&[u8]>) -> Res
 }
 
 pub fn comparison_files(r: &Repository, branch: &str) -> Result<ComparisonList> {
-    let tree = r
-        .find_reference(&format!("refs/remotes/origin/{branch}"))
-        .ok()
-        .map(|h| h.peel_to_tree())
+    let cloud_oid = match r.refname_to_id(&format!("refs/remotes/origin/{branch}")) {
+        Ok(oid) => Some(oid),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let tree = cloud_oid
+        .map(|oid| r.find_commit(oid)?.tree())
         .transpose()?;
     let mut opts = git2::DiffOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .include_typechange(true);
     let diff = r.diff_tree_to_workdir_with_index(tree.as_ref(), Some(&mut opts))?;
-    let truncated = diff.deltas().len() > 500;
     let odb = r.odb()?;
-    let files = diff
+    let files: Vec<_> = diff
         .deltas()
-        .take(500)
         .filter_map(|delta| {
             let path = delta
                 .new_file()
@@ -826,17 +866,13 @@ pub fn comparison_files(r: &Repository, branch: &str) -> Result<ComparisonList> 
             })
         })
         .collect();
-    let cloud_oid = r
-        .find_reference(&format!("refs/remotes/origin/{branch}"))
-        .ok()
-        .and_then(|h| h.target())
-        .map(|o| o.to_string());
     Ok(ComparisonList {
+        snapshot: uuid::Uuid::new_v4().to_string(),
+        total: files.len(),
         files,
-        cloud_oid,
+        cloud_oid: cloud_oid.map(|oid| oid.to_string()),
         branch: branch.into(),
         checked_at: chrono::Utc::now().to_rfc3339(),
-        truncated,
     })
 }
 pub fn file_comparison(

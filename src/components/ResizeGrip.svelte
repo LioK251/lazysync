@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isTauri } from '@tauri-apps/api/core';
   import { onDestroy } from 'svelte';
-  import { call } from '../lib/api';
+  import { call, mac } from '../lib/api';
   let error = $state('');
   let pointer: { id: number; x: number; y: number } | null = null;
   let queuedWidth = 0;
@@ -51,7 +51,7 @@
     (event.currentTarget as HTMLButtonElement).focus();
     event.preventDefault();
     error = '';
-    if (/Mac/i.test(navigator.platform)) {
+    if (mac) {
       // Tao's native drag_resize_window is unsupported on macOS. Screen
       // coordinates remain stable while the viewport changes during a drag.
       pointer = { id: event.pointerId, x: event.screenX, y: event.screenY };

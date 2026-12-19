@@ -395,6 +395,8 @@ fn stash_conflict_preserves_versions_and_resolves() {
     let j = f.storage.journal().unwrap().unwrap();
     assert_eq!(j.phase, "apply");
     assert_eq!(j.conflicts[0].local.as_deref(), Some("pending local\n"));
+    let copy = f.storage.original_files(&j).unwrap().join("notes.txt");
+    assert_eq!(fs::read(&copy).unwrap(), b"pending local\n");
     resolve(&f.storage, "notes.txt", "remote").unwrap();
     f.engine().resume(&f.mapping, |_| {}).unwrap();
     assert_eq!(
@@ -497,6 +499,208 @@ fn external_branch_changes_and_hooks_are_blocked() {
         "hooks"
     );
 }
+#[test]
+fn long_backup_destination_preserves_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp
+        .path()
+        .join("recovery")
+        .join("a".repeat(117))
+        .join("b".repeat(118))
+        .join("source.mapbake");
+    assert!(dest.as_os_str().len() > 260);
+    crate::storage::atomic_write(&dest, b"first").unwrap();
+    crate::storage::atomic_write(&dest, b"second").unwrap();
+    assert_eq!(fs::read(dest).unwrap(), b"second");
+}
+
+#[test]
+fn historical_text_ignores_current_binary_worktree() {
+    let f = Fixture::new(true);
+    let r = git::open(&f.folder).unwrap();
+    f.write("notes.txt", b"\0binary now");
+    let files = git::diffs(&r, git::head(&r).as_deref()).unwrap();
+    assert!(!files[0].binary);
+}
+
+#[test]
+fn interrupted_backup_allows_only_verified_cancellation() {
+    let f = Fixture::new(true);
+    f.write("notes.txt", b"unsaved changes");
+    let mut settings = f.settings.clone();
+    settings.repositories.push(f.mapping.clone());
+    settings.active_id = Some("1".into());
+    settings.automation = Automation::AfterChanges;
+    f.storage.save_settings(&settings).unwrap();
+    let mut progress = Vec::new();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        f.engine().start(&f.mapping, |phase| {
+            if phase.starts_with("backup:") {
+                progress.push(phase.to_owned());
+                panic!("interrupted");
+            }
+        })
+    }));
+    assert!(!progress.is_empty());
+    let mut j = f.storage.journal().unwrap().unwrap();
+    assert_eq!(j.phase, "backup");
+    assert!(j.in_flight);
+    let mut service = crate::runtime::Service::new(
+        f.storage.clone(),
+        Arc::new(MemoryVault(std::sync::Mutex::new(String::new()))),
+        GitHub::new().unwrap(),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    assert!(service.recovery_status().unwrap().can_resume);
+    f.write("added.txt", b"keep");
+    let info = service.recovery_status().unwrap();
+    assert!(info.can_cancel && !info.can_resume);
+    assert!(service.cancel_interrupted_backup("other").is_err());
+    let lock = Path::new(&f.folder).join(".git/index.lock");
+    fs::write(&lock, b"").unwrap();
+    assert!(service.cancel_interrupted_backup(&j.operation_id).is_err());
+    fs::remove_file(lock).unwrap();
+    j.phase = "commit".into();
+    f.storage.save_journal(&j).unwrap();
+    assert!(service.cancel_interrupted_backup(&j.operation_id).is_err());
+    j.phase = "backup".into();
+    f.storage.save_journal(&j).unwrap();
+    let r = git::open(&f.folder).unwrap();
+    let before = git::fingerprint(&r).unwrap();
+    let config = f.storage.root.join("config.json");
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    assert!(service.cancel_interrupted_backup(&j.operation_id).is_err());
+    assert!(f.storage.journal().unwrap().is_some());
+    fs::remove_dir(config).unwrap();
+    assert!(
+        !service
+            .cancel_interrupted_backup(&j.operation_id)
+            .unwrap()
+            .recovery
+    );
+    assert_eq!(git::fingerprint(&r).unwrap(), before);
+    assert!(r.find_reference(&j.backup_ref).is_ok());
+    assert!(f
+        .storage
+        .conflict_folder(&j)
+        .unwrap()
+        .join("original-files/notes.txt")
+        .exists());
+    assert_eq!(
+        f.storage.load_settings().unwrap().automation,
+        Automation::Off
+    );
+}
+
+#[test]
+fn backup_selects_existing_changes_only() {
+    let f = Fixture::new(false);
+    let root = Path::new(&f.folder);
+    f.write("unchanged", b"base");
+    f.write(".gitignore", b"ignored\n");
+    f.write("ignored", b"private");
+    assert_eq!(
+        git::pending_files(root).unwrap(),
+        [".gitignore", "unchanged"]
+    );
+    for name in ["deleted", "old", "edited", "staged"] {
+        f.write(name, b"base");
+    }
+    f.commit("base");
+    assert!(git::pending_files(root).unwrap().is_empty());
+    f.cmd(&["mv", "old", "renamed"]);
+    f.write("edited", b"edit");
+    f.write("staged", b"edit");
+    f.cmd(&["add", "staged"]);
+    f.write("new file", b"new");
+    fs::remove_file(root.join("deleted")).unwrap();
+    let mut paths = git::pending_files(root).unwrap();
+    paths.sort();
+    assert_eq!(paths, ["edited", "new file", "renamed", "staged"]);
+}
+
+#[test]
+fn staged_and_working_versions_survive_temporary_cleanup() {
+    let f = Fixture::new(true);
+    f.write("notes.txt", b"staged");
+    f.cmd(&["add", "notes.txt"]);
+    f.write("notes.txt", b"working");
+    f.engine().start(&f.mapping, |_| {}).unwrap();
+    let r = git::open(&f.folder).unwrap();
+    let reference = r
+        .references_glob("refs/lazysync/backups/*/index")
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let tree = reference.peel_to_tree().unwrap();
+    let entry = tree.get_path(Path::new("notes.txt")).unwrap();
+    assert_eq!(r.find_blob(entry.id()).unwrap().content(), b"staged");
+    assert_eq!(
+        fs::read(Path::new(&f.folder).join("notes.txt")).unwrap(),
+        b"working"
+    );
+}
+
+#[test]
+fn verified_sync_cleans_only_new_temporary_files() {
+    let f = Fixture::new(true);
+    f.engine()
+        .start(&f.mapping, |p| assert!(!p.starts_with("backup:")))
+        .unwrap();
+    assert!(!f.storage.root.join("recovery").exists());
+    f.write("new.txt", b"pending");
+    let mut folder = None;
+    f.engine()
+        .start(&f.mapping, |p| {
+            if p == "verify" {
+                let j = f.storage.journal().unwrap().unwrap();
+                let path = f.storage.original_files(&j).unwrap();
+                assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+                assert_eq!(fs::read(path.join("new.txt")).unwrap(), b"pending");
+                fs::write(path.parent().unwrap().join("conflict"), b"keep").unwrap();
+                folder = Some(path);
+            }
+        })
+        .unwrap();
+    let path = folder.unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read(path.parent().unwrap().join("conflict")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(
+        fs::read(Path::new(&f.folder).join("new.txt")).unwrap(),
+        b"pending"
+    );
+}
+
+#[test]
+fn older_journal_never_opts_in_to_removal() {
+    let f = Fixture::new(true);
+    f.write("new.txt", b"pending");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        f.engine().start(&f.mapping, |phase| {
+            if phase == "verify" {
+                panic!("stop before verification");
+            }
+        })
+    }));
+    assert!(stopped.is_err());
+    let mut j = f.storage.journal().unwrap().unwrap();
+    let file = f.storage.original_files(&j).unwrap().join("new.txt");
+    assert_eq!(fs::read(&file).unwrap(), b"pending");
+    let mut legacy = serde_json::to_value(&j).unwrap();
+    legacy.as_object_mut().unwrap().remove("temporaryCopies");
+    f.storage.write("recovery.json", &legacy).unwrap();
+    f.engine().resume(&f.mapping, |_| {}).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"pending");
+    j.operation_id = "../outside".into();
+    assert!(f.storage.original_files(&j).is_err());
+}
+
 #[test]
 fn recovery_at_every_boundary_is_durable() {
     for boundary in [
@@ -954,8 +1158,11 @@ fn network_failure_preserves_changes_and_resumes() {
     let j = f.storage.journal().unwrap().unwrap();
     assert!(j.stash_oid.is_some());
     assert_eq!(j.phase, "fetch");
+    let copy = f.storage.original_files(&j).unwrap().join("pending.txt");
+    assert_eq!(fs::read(&copy).unwrap(), b"preserve me");
     r.remote_set_url("origin", &f.remote).unwrap();
     f.engine().resume(&f.mapping, |_| {}).unwrap();
+    assert!(!copy.exists());
     assert_eq!(
         fs::read(Path::new(&f.folder).join("pending.txt")).unwrap(),
         b"preserve me"
@@ -1281,6 +1488,22 @@ fn folder_alias_cannot_create_a_second_repository_mapping() {
     );
     assert_eq!(git::head(&git::open(&f.folder).unwrap()), original);
 }
+#[test]
+fn comparison_pages_search_beyond_500_files() {
+    let f = Fixture::new(false);
+    for i in 0..527 {
+        f.write(&format!("file-{i:03}.rs"), b"fn main() {}");
+    }
+    let list = git::comparison_files(&git::open(&f.folder).unwrap(), "main").unwrap();
+    assert_eq!(list.page("", 0).total, 527);
+    assert_eq!(list.page("", 0).files.len(), 100);
+    assert_eq!(list.page("", 500).files.len(), 27);
+    let found = list.page("526.RS", 0);
+    assert_eq!(found.snapshot, list.snapshot);
+    assert_eq!(found.total, 1);
+    assert_eq!(found.files[0].path, "file-526.rs");
+}
+
 #[test]
 fn cloud_comparison_includes_unpushed_commits_and_pending_files() {
     let f = Fixture::new(true);

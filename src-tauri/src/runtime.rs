@@ -23,6 +23,7 @@ pub struct Service {
     pub status: StatusSnapshot,
     emit: Arc<dyn Fn(StatusSnapshot) + Send + Sync>,
     watcher: Option<FolderWatcher>,
+    comparison: Option<ComparisonList>,
     observed: String,
     last_change: Option<Instant>,
     last_scan: Instant,
@@ -47,6 +48,7 @@ impl Service {
             status: StatusSnapshot::default(),
             emit,
             watcher: None,
+            comparison: None,
             observed: String::new(),
             last_change: None,
             last_scan: Instant::now() - Duration::from_secs(10),
@@ -209,6 +211,7 @@ impl Service {
         self.storage.save_settings(&next)?;
         self.settings = next;
         self.watcher = None;
+        self.comparison = None;
         self.observed.clear();
         self.last_change = None;
         self.last_watch_event = None;
@@ -263,6 +266,7 @@ impl Service {
         self.storage.save_settings(&next)?;
         self.settings = next;
         self.watcher = None;
+        self.comparison = None;
         self.observed.clear();
         self.last_change = None;
         self.last_watch_event = None;
@@ -361,6 +365,7 @@ impl Service {
     }
     pub fn comparison(&mut self) -> Result<ComparisonList> {
         self.mutable()?;
+        self.comparison = None;
         let mapping = self.active()?;
         let r = git::open(&mapping.folder)?;
         git::preflight(&r, &mapping, false)?;
@@ -368,7 +373,29 @@ impl Service {
         self.last_fetch = Instant::now();
         self.status.connectivity = "online".into();
         self.scan()?;
-        git::comparison_files(&r, &mapping.branch)
+        let list = git::comparison_files(&r, &mapping.branch)?;
+        let first = list.page("", 0);
+        self.comparison = Some(list);
+        Ok(first)
+    }
+    pub fn comparison_page(
+        &self,
+        snapshot: &str,
+        query: &str,
+        offset: usize,
+    ) -> Result<ComparisonList> {
+        let list = self
+            .comparison
+            .as_ref()
+            .filter(|list| list.snapshot == snapshot)
+            .ok_or_else(|| {
+                AppError::new(
+                    "comparisonExpired",
+                    "Comparison expired.",
+                    "Refresh the cloud comparison.",
+                )
+            })?;
+        Ok(list.page(query, offset))
     }
     pub fn save_ignores(
         &mut self,
@@ -419,6 +446,10 @@ impl Service {
         if let Err(e) = &result {
             self.auto_paused = true;
             self.status.error = Some(e.clone());
+            if let Ok(Some(mut j)) = self.storage.journal() {
+                j.last_error = Some(e.clone());
+                let _ = self.storage.save_journal(&j);
+            }
             self.status.phase = "paused".into();
             self.status.label = "Sync needs attention".into();
             if ["network", "git", "authentication"].contains(&e.code.as_str()) {
@@ -451,7 +482,7 @@ impl Service {
             status.label = detail
                 .unwrap_or(match stage {
                     "idle" => "All changes synced",
-                    "backup" => "Backing up local files",
+                    "backup" => "Checking local changes",
                     "stash" => "Preserving local changes",
                     "ignoreCommit" => "Saving ignore rules",
                     "fetch" | "retryFetch" => "Fetching cloud changes",
@@ -464,7 +495,7 @@ impl Service {
                     _ => "Syncing",
                 })
                 .into();
-            status.recovery = phase != "idle";
+            status.recovery = false;
             (emit)(status.clone());
         };
         let result = if resume {
@@ -568,22 +599,49 @@ impl Service {
         }
         Ok(())
     }
-    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
-        Ok(self
-            .storage
-            .journal()?
-            .map(|j| j.conflicts)
-            .unwrap_or_default())
+    fn interrupted(&self) -> Result<Recovery> {
+        self.storage.journal()?.ok_or_else(|| {
+            AppError::new(
+                "recovery",
+                "No interrupted sync exists.",
+                "Refresh the sync status.",
+            )
+        })
     }
-    pub fn resolve(&mut self, path: String, choice: String) -> Result<Vec<Conflict>> {
+    pub fn recovery_status(&self) -> Result<RecoveryStatus> {
+        sync::recovery_status(self.interrupted()?, &self.active()?)
+    }
+    pub fn resolve(&mut self, path: String, choice: String) -> Result<RecoveryStatus> {
         sync::resolve(&self.storage, &path, &choice)?;
-        self.conflicts()
+        self.recovery_status()
+    }
+    pub fn cancel_interrupted_backup(&mut self, operation_id: &str) -> Result<StatusSnapshot> {
+        let j = self.interrupted()?;
+        if j.operation_id != operation_id {
+            return Err(AppError::new(
+                "recovery",
+                "The interrupted operation changed.",
+                "Reopen recovery.",
+            ));
+        }
+        sync::verify_cancel(&j, &self.active()?)?;
+        self.end_recovery(j)
     }
     pub fn finish_recovery(&mut self) -> Result<StatusSnapshot> {
-        sync::finish_manual_recovery(&self.storage)?;
+        let j = self.interrupted()?;
+        sync::verify_manual_finish(&j)?;
+        self.end_recovery(j)
+    }
+    fn end_recovery(&mut self, mut j: Recovery) -> Result<StatusSnapshot> {
         self.auto_paused = true;
-        self.settings.automation = Automation::Off;
-        self.storage.save_settings(&self.settings)?;
+        let mut settings = self.settings.clone();
+        settings.automation = Automation::Off;
+        self.storage.save_settings(&settings)?;
+        self.settings = settings;
+        j.completed = true;
+        j.in_flight = false;
+        self.storage.save_journal(&j)?;
+        self.last_change = None;
         self.status.error = None;
         self.scan()?;
         Ok(self.status.clone())

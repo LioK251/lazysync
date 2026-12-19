@@ -30,7 +30,15 @@ fn pair(size: PhysicalSize<u32>) -> (u32, u32) {
     (size.width, size.height)
 }
 
+pub fn native_sized(window: &Window) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+}
 pub fn capture(window: &Window, state: &WindowState) -> Result<()> {
+    if native_sized(window) || state.needs_refit() {
+        return Ok(());
+    }
     state.observe(pair(window.inner_size()?), window.scale_factor()?);
     Ok(())
 }
@@ -86,6 +94,10 @@ pub fn set_expanded(window: &Window, state: &WindowState, expanded: bool) -> Res
     if state.expanded() == expanded {
         return Ok(());
     }
+    if native_sized(window) {
+        state.defer_fit(expanded);
+        return Ok(());
+    }
     capture(window, state)?;
     state.flush()?;
     apply(
@@ -98,6 +110,9 @@ pub fn set_expanded(window: &Window, state: &WindowState, expanded: bool) -> Res
     )
 }
 pub fn resize_by(window: &Window, state: &WindowState, width: f64, height: f64) -> Result<()> {
+    if native_sized(window) {
+        return Ok(());
+    }
     if !width.is_finite() || !height.is_finite() || width.abs() > 64.0 || height.abs() > 64.0 {
         return Err(AppError::new(
             "windowSize",

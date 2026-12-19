@@ -7,6 +7,7 @@ export type { AppError } from './generated/AppError';
 export type { Identity } from './generated/Identity';
 export type { Commit } from './generated/Commit';
 export type { FileDiff } from './generated/FileDiff';
+export type { RecoveryStatus } from './generated/RecoveryStatus';
 export type { Conflict } from './generated/Conflict';
 export type { ComparisonList } from './generated/ComparisonList';
 export type { FileComparison } from './generated/FileComparison';

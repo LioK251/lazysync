@@ -1,6 +1,7 @@
 <script lang="ts">
   export type IconName =
     | 'sync'
+    | 'panel'
     | 'settings'
     | 'down'
     | 'right'
@@ -43,6 +44,13 @@
   {#if name === 'sync'}<path
       d="M18.7 9.3a7 7 0 0 0-12-2.5L4.5 9M4.5 4.5V9H9M5.3 14.7a7 7 0 0 0 12 2.5l2.2-2.2M19.5 19.5V15H15"
     />
+  {:else if name === 'panel'}<rect
+      x="3"
+      y="4"
+      width="18"
+      height="16"
+      rx="2"
+    /><path d="M14 4v16" />
   {:else if name === 'settings'}<path d="M3 7h4m4 0h10M3 17h10m4 0h4" /><circle
       cx="9"
       cy="7"

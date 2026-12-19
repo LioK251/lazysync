@@ -94,12 +94,33 @@ export async function callPreview(
         },
         { path: 'cover.png', binary: true, truncated: false, patch: '' },
       ];
-    case 'get_conflicts':
-      return [];
-    case 'get_comparison_files':
+    case 'get_recovery_status':
       return {
+        operationId: 'demo',
+        phase: 'backup',
+        reason: 'Files changed after backup started.',
+        canCancel: true,
+        canResume: false,
+        conflicts: [],
+        error: null,
+      };
+    case 'cancel_interrupted_backup':
+      settings.automation = 'off';
+      status = {
+        ...status,
+        phase: 'idle',
+        label: 'Ready to sync',
+        recovery: false,
+        error: null,
+      };
+      return structuredClone(status);
+    case 'get_comparison_files':
+    case 'get_comparison_page': {
+      const list = {
         files: [
           { path: 'src/sync.ts', status: 'modified' },
+          { path: 'src/config.ts', status: 'modified' },
+          { path: 'tests/sync.test.ts', status: 'localOnly' },
           { path: 'notes/ideas.md', status: 'localOnly' },
           { path: 'cover.png', status: 'modified' },
           { path: 'old-notes.txt', status: 'cloudOnly' },
@@ -111,8 +132,18 @@ export async function callPreview(
         cloudOid: 'a18cf73213ee654fed3105625a70be1233456789',
         branch: 'main',
         checkedAt: new Date().toISOString(),
-        truncated: false,
+        snapshot: 'preview',
       };
+      const matches = list.files.filter((f) =>
+        f.path.toLowerCase().includes(String(args?.query ?? '').toLowerCase()),
+      );
+      const offset = Number(args?.offset ?? 0);
+      return {
+        ...list,
+        total: matches.length,
+        files: matches.slice(offset, offset + 100),
+      };
+    }
     case 'get_file_comparison': {
       return filePreview(String(args?.path));
     }
@@ -207,19 +238,44 @@ export async function callPreview(
   }
 }
 
+function sampleCode(local: boolean) {
+  return `import { readNotes, saveNotes } from './store';
+
+const limit = ${local ? 50 : 10};
+const folder = '${local ? 'notes' : 'inbox'}';
+
+export async function sync(project: string) {
+  const notes = await readNotes(project, folder);
+  const pending = notes.filter(n => n.${local ? 'changed' : 'draft'});
+${local ? '  if (!pending.length) return 0;\n' : ''}
+  for (let i = 0; i < pending.length; i += limit) {
+    const batch = pending.slice(i, i + limit);
+    await saveNotes(project, batch);
+  }
+
+  return ${local ? 'pending' : 'notes'}.length;
+}`;
+}
+
 function filePreview(path: string) {
   const local =
-    path === 'old-notes.txt'
-      ? null
-      : path === 'src/sync.ts'
-        ? '// Keep files together.\nexport async function sync(repository: string) {\n  const changes = await inspect(repository);\n  if (changes.length > 0) {\n    await upload(changes);\n  }\n  return { synced: true };\n}\n'
-        : '# Field notes\nMake room for the next idea.\n';
+    path === 'src/config.ts'
+      ? "export const sortBy = 'updated';\n"
+      : path === 'tests/sync.test.ts'
+        ? "import { test, expect } from 'vitest';\nimport { sync } from '../src/sync';\n\ntest('empty project', async () => {\n  expect(await sync('empty')).toBe(0);\n});\n"
+        : path === 'old-notes.txt'
+          ? null
+          : path === 'src/sync.ts'
+            ? sampleCode(true)
+            : '# Field notes\nMake room for the next idea.\n';
   const cloud =
-    path === 'notes/ideas.md'
+    path === 'notes/ideas.md' || path === 'tests/sync.test.ts'
       ? null
-      : path === 'src/sync.ts'
-        ? '// Keep files together.\nexport async function sync(repository: string) {\n  const changes = await inspect(repository);\n  await upload(changes);\n  return { synced: true };\n}\n'
-        : 'Archived notes\n';
+      : path === 'src/config.ts'
+        ? "export const sortBy = 'created';\n"
+        : path === 'src/sync.ts'
+          ? sampleCode(false)
+          : 'Archived notes\n';
   return {
     path,
     local,

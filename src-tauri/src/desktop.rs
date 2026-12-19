@@ -99,6 +99,18 @@ async fn get_comparison_files(w: State<'_, Worker>) -> Result<ComparisonList> {
     work(&w, true, |s| s.comparison()).await
 }
 #[tauri::command]
+async fn get_comparison_page(
+    w: State<'_, Worker>,
+    snapshot: String,
+    query: String,
+    offset: usize,
+) -> Result<ComparisonList> {
+    work(&w, false, move |s| {
+        s.comparison_page(&snapshot, &query, offset)
+    })
+    .await
+}
+#[tauri::command]
 async fn get_file_comparison(
     w: State<'_, Worker>,
     path: String,
@@ -200,15 +212,25 @@ async fn get_diffs(w: State<'_, Worker>, oid: Option<String>) -> Result<Vec<File
     .await
 }
 #[tauri::command]
-async fn get_conflicts(w: State<'_, Worker>) -> Result<Vec<Conflict>> {
-    work(&w, false, |s| s.conflicts()).await
+async fn get_recovery_status(w: State<'_, Worker>) -> Result<RecoveryStatus> {
+    work(&w, false, |s| s.recovery_status()).await
+}
+#[tauri::command]
+async fn cancel_interrupted_backup(
+    w: State<'_, Worker>,
+    operation_id: String,
+) -> Result<StatusSnapshot> {
+    work(&w, true, move |s| {
+        s.cancel_interrupted_backup(&operation_id)
+    })
+    .await
 }
 #[tauri::command]
 async fn resolve_conflict(
     w: State<'_, Worker>,
     path: String,
     choice: String,
-) -> Result<Vec<Conflict>> {
+) -> Result<RecoveryStatus> {
     work(&w, true, move |s| s.resolve(path, choice)).await
 }
 #[tauri::command]
@@ -288,8 +310,11 @@ fn tray_icon(color: [u8; 3]) -> Image<'static> {
 }
 fn show(app: &tauri::AppHandle, position: Option<tauri::PhysicalPosition<f64>>) {
     if let Some(w) = app.get_webview_window("main") {
-        if let Some(state) = app.try_state::<crate::window_state::WindowState>() {
-            let _ = crate::desktop_window::fit(&w.as_ref().window(), &state, position);
+        let _ = w.unminimize();
+        if !w.is_fullscreen().unwrap_or(false) && !w.is_maximized().unwrap_or(false) {
+            if let Some(state) = app.try_state::<crate::window_state::WindowState>() {
+                let _ = crate::desktop_window::fit(&w.as_ref().window(), &state, position);
+            }
         }
         let _ = w.show();
         let _ = w.set_focus();
@@ -331,12 +356,15 @@ pub fn run() {
         })
         .on_window_event(|window,event| {
             if let Some(state) = window.app_handle().try_state::<crate::window_state::WindowState>() {
+                if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }) && crate::desktop_window::native_sized(window) {
+                    return;
+                }
                 match event {
                     tauri::WindowEvent::Resized(size) => {
                         // Ignore queued events whose dimensions no longer match the actual window.
                         if window.inner_size().ok().as_ref() == Some(size) {
                             let scale=window.scale_factor().unwrap_or(1.0);
-                            if state.scale_changed(scale) { let _=crate::desktop_window::fit(window, &state, None); }
+                            if state.needs_refit() || state.scale_changed(scale) { let _=crate::desktop_window::fit(window, &state, None); }
                             else { state.observe((size.width, size.height), scale); }
                             if size.width > 0 && size.height > 0 { let _=crate::desktop_window::clamp_position(window); }
                         }
@@ -350,7 +378,10 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![get_settings,get_status,authenticate,save_settings,list_repositories,connect_repository,clone_repository,select_repository,create_repository,abandon_setup,reconfirm_branch,sync_now,continue_sync,get_history,get_diffs,get_conflicts,resolve_conflict,finish_recovery,set_dialog_open,quit,open_conflict_editor,get_comparison_files,get_file_comparison,get_ignore_settings,get_folder_entries,save_ignore_settings,set_comparison_open,resize_window_by,persist_window_size])
+        .invoke_handler(tauri::generate_handler![get_settings,get_status,authenticate,save_settings,list_repositories,connect_repository,clone_repository,select_repository,create_repository,abandon_setup,reconfirm_branch,sync_now,continue_sync,get_history,get_diffs,get_recovery_status,cancel_interrupted_backup,resolve_conflict,finish_recovery,set_dialog_open,quit,open_conflict_editor,get_comparison_files,get_comparison_page,get_file_comparison,get_ignore_settings,get_folder_entries,save_ignore_settings,set_comparison_open,resize_window_by,persist_window_size])
         .build(tauri::generate_context!()).expect("lazysync desktop runtime")
-        .run(|app,event| { if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { crate::desktop_window::flush(app); } });
+        .run(|app,event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { has_visible_windows: false, .. }) { show(app,None); }
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { crate::desktop_window::flush(app); } });
 }

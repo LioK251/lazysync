@@ -217,7 +217,31 @@ pub struct ComparisonList {
     pub cloud_oid: Option<String>,
     pub branch: String,
     pub checked_at: String,
-    pub truncated: bool,
+    pub snapshot: String,
+    pub total: usize,
+}
+impl ComparisonList {
+    pub fn page(&self, query: &str, offset: usize) -> Self {
+        let query = query.to_lowercase();
+        let mut files = Vec::new();
+        let mut total = 0;
+        for file in &self.files {
+            if query.is_empty() || file.path.to_lowercase().contains(&query) {
+                if total >= offset && files.len() < 100 {
+                    files.push(file.clone());
+                }
+                total += 1;
+            }
+        }
+        Self {
+            files,
+            total,
+            snapshot: self.snapshot.clone(),
+            branch: self.branch.clone(),
+            cloud_oid: self.cloud_oid.clone(),
+            checked_at: self.checked_at.clone(),
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -272,6 +296,19 @@ pub struct Identity {
     pub email: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/lib/generated/")]
+pub struct RecoveryStatus {
+    pub operation_id: String,
+    pub phase: String,
+    pub can_cancel: bool,
+    pub can_resume: bool,
+    pub reason: String,
+    pub conflicts: Vec<Conflict>,
+    pub error: Option<AppError>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recovery {
@@ -291,4 +328,8 @@ pub struct Recovery {
     pub retries: u8,
     pub conflicts: Vec<Conflict>,
     pub completed: bool,
+    #[serde(default)]
+    pub temporary_copies: bool,
+    #[serde(default)]
+    pub last_error: Option<AppError>,
 }

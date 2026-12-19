@@ -9,7 +9,7 @@ import type {
   StatusSnapshot,
   Commit,
   FileDiff,
-  Conflict,
+  RecoveryStatus,
   Identity,
   ComparisonList,
   FileComparison,
@@ -49,6 +49,10 @@ type Commands = {
   get_history: [{ page: number }, Commit[]];
   get_diffs: [{ oid: string | null }, FileDiff[]];
   get_comparison_files: [undefined, ComparisonList];
+  get_comparison_page: [
+    { snapshot: string; query: string; offset: number },
+    ComparisonList,
+  ];
   get_file_comparison: [
     { path: string; cloudOid: string | null },
     FileComparison,
@@ -65,16 +69,18 @@ type Commands = {
   set_comparison_open: [{ open: boolean }, void];
   resize_window_by: [{ width: number; height: number }, void];
   persist_window_size: [undefined, void];
-  get_conflicts: [undefined, Conflict[]];
+  get_recovery_status: [undefined, RecoveryStatus];
+  cancel_interrupted_backup: [{ operationId: string }, StatusSnapshot];
   resolve_conflict: [
     { path: string; choice: 'local' | 'remote' | 'edited' },
-    Conflict[],
+    RecoveryStatus,
   ];
   finish_recovery: [undefined, StatusSnapshot];
   open_conflict_editor: [{ path: string }, void];
   set_dialog_open: [{ open: boolean }, void];
   quit: [undefined, void];
 };
+export const mac = /Mac/i.test(navigator.platform);
 export const preview =
   import.meta.env.DEV && new URLSearchParams(location.search).has('preview');
 export async function call<K extends keyof Commands>(

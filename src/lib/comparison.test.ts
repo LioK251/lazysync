@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   comparisonRows,
+  coloredRows,
+  languages,
   highlightLines,
   languageFor,
   ignorePattern,
@@ -16,20 +18,45 @@ describe('file comparison', () => {
       { cloud: 0, local: null, changed: true },
     ]);
   });
-  it('escapes source HTML and preserves multiline syntax scopes', () => {
-    const lines = highlightLines(
-      '/* one\ntwo */\nconst text = "<img onerror=alert(1)>";',
-      'javascript',
-    );
-    expect(lines[0]).toContain('hljs-comment');
-    expect(lines[1]).toContain('hljs-comment');
-    for (const line of lines)
-      expect((line.match(/<span\b/g) ?? []).length).toBe(
-        (line.match(/<\/span>/g) ?? []).length,
-      );
-    expect(lines[2]).not.toContain('<img');
+  it('preserves literal source text and multiline colors', async () => {
+    const input = '/* one\ntwo */\nconst text = "<img onerror=alert(1)>";';
+    const lines = await highlightLines(input, 'javascript');
+    expect(lines[0][0].color).toBeTruthy();
+    expect(lines[1][0].color).toBe(lines[0][0].color);
+    expect(
+      lines.map((line) => line.map((t) => t.content).join('')).join('\n'),
+    ).toBe(input);
     expect(languageFor('app.rs')).toBe('rust');
-    expect(languageFor('README')).toBe('plaintext');
+    expect(languageFor('README')).toBe('text');
+    expect(languages.length).toBeGreaterThan(200);
+    for (const [path, id] of [
+      ['test.LUAU', 'luau'],
+      ['a.rb', 'ruby'],
+      ['x.swift', 'swift'],
+      ['a.svelte', 'svelte'],
+      ['Dockerfile', 'docker'],
+      ['script.ps1', 'powershell'],
+    ])
+      expect(languageFor(path)).toBe(id);
+  });
+  it('marks only changed words across syntax tokens', async () => {
+    const a = 'local name = "old value"',
+      b = 'local name = "new value"';
+    const [pair] = await coloredRows(a, b, 'luau', comparisonRows(a, b));
+    expect(
+      pair.cloud
+        .filter((t) => t.marked)
+        .map((t) => t.content)
+        .join(''),
+    ).toBe('old');
+    expect(
+      pair.local
+        .filter((t) => t.marked)
+        .map((t) => t.content)
+        .join(''),
+    ).toBe('new');
+    expect(pair.local.map((t) => t.content).join('')).toBe(b);
+    expect(new Set(pair.local.map((t) => t.color)).size).toBeGreaterThan(1);
   });
   it('selects literal files without wildcard expansion', () => {
     expect(ignorePattern('notes/[draft]*.txt', false)).toBe(

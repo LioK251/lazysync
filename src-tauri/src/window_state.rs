@@ -33,8 +33,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            version: 1,
-            compact: Dimensions::new(340.0, 460.0),
+            version: 2,
+            compact: Dimensions::new(300.0, 360.0),
             expanded: Dimensions::new(1120.0, 640.0),
         }
     }
@@ -44,6 +44,7 @@ impl Default for Preferences {
 struct Session {
     preferences: Preferences,
     expanded: bool,
+    refit_on_restore: bool,
     // Physical size expected from startup, monitor fitting, or a mode transition.
     // Intermediate resize events must not become user preferences for the new mode.
     target: Option<(u32, u32)>,
@@ -98,10 +99,20 @@ impl WindowState {
         let preferences = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
-            .filter(|p| p.version == 1 && p.compact.valid() && p.expanded.valid())
+            .filter(|p| matches!(p.version, 1 | 2) && p.expanded.valid() && p.compact.valid())
             .unwrap_or_default();
+        let migrating = preferences.version == 1;
+        let preferences = if migrating {
+            Preferences {
+                expanded: preferences.expanded,
+                ..Preferences::default()
+            }
+        } else {
+            preferences
+        };
         let session = Arc::new(Mutex::new(Session {
             preferences,
+            dirty: migrating,
             ..Session::default()
         }));
         let (changes, rx) = mpsc::sync_channel(1);
@@ -147,6 +158,14 @@ impl WindowState {
     pub fn expanded(&self) -> bool {
         self.session.lock().unwrap().expanded
     }
+    pub fn defer_fit(&self, expanded: bool) {
+        let mut s = self.session.lock().unwrap();
+        s.expanded = expanded;
+        s.refit_on_restore = true;
+    }
+    pub fn needs_refit(&self) -> bool {
+        self.session.lock().unwrap().refit_on_restore
+    }
     pub fn desired(&self, expanded: bool) -> Dimensions {
         let s = self.session.lock().unwrap();
         if expanded {
@@ -158,6 +177,7 @@ impl WindowState {
     pub fn transition(&self, expanded: bool, target: (u32, u32), current: (u32, u32), scale: f64) {
         let mut s = self.session.lock().unwrap();
         s.expanded = expanded;
+        s.refit_on_restore = false;
         s.target = (target != current).then_some(target);
         s.last = Some((target, scale));
     }
@@ -202,8 +222,8 @@ impl WorkArea {
             (self.height.saturating_sub(16)).max(1) as f64 / self.scale,
         );
         let min = Dimensions::new(
-            (if expanded { 900.0_f64 } else { 340.0_f64 }).min(max.width),
-            460.0_f64.min(max.height),
+            (if expanded { 900.0_f64 } else { 300.0_f64 }).min(max.width),
+            (if expanded { 460.0_f64 } else { 360.0_f64 }).min(max.height),
         );
         (min, max)
     }
@@ -235,12 +255,26 @@ mod tests {
     fn preferences_default_corrupt_and_unsupported() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("window-state.json");
-        for bytes in [None, Some(b"broken".as_slice()), Some(br#"{"version":2,"compact":{"width":500,"height":600},"expanded":{"width":1200,"height":800}}"#.as_slice()), Some(br#"{"version":1,"compact":{"width":-1,"height":600},"expanded":{"width":1200,"height":800}}"#.as_slice())] {
+        for bytes in [None, Some(b"broken".as_slice()), Some(br#"{"version":3,"compact":{"width":500,"height":600},"expanded":{"width":1200,"height":800}}"#.as_slice()), Some(br#"{"version":1,"compact":{"width":-1,"height":600},"expanded":{"width":1200,"height":800}}"#.as_slice())] {
             if let Some(bytes) = bytes { std::fs::write(&path, bytes).unwrap(); }
             let state = WindowState::load(path.clone(), || {});
             assert_eq!(state.desired(false), Preferences::default().compact);
             assert!(!state.expanded());
         }
+    }
+    #[test]
+    fn upgrade_resets_only_compact_size_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window-state.json");
+        std::fs::write(&path, br#"{"version":1,"compact":{"width":370,"height":478},"expanded":{"width":1423,"height":657}}"#).unwrap();
+        let state = WindowState::load(path.clone(), || {});
+        assert_eq!(state.desired(false), Dimensions::new(300.0, 360.0));
+        assert_eq!(state.desired(true), Dimensions::new(1423.0, 657.0));
+        state.observe((316, 376), 1.0);
+        state.flush().unwrap();
+        let saved = WindowState::load(path, || {});
+        assert_eq!(saved.desired(false), Dimensions::new(316.0, 376.0));
+        assert_eq!(saved.desired(true), Dimensions::new(1423.0, 657.0));
     }
     #[test]
     fn separate_sizes_persist_without_repository_data() {
@@ -259,6 +293,19 @@ mod tests {
         assert!(!saved.expanded());
         assert!(!dir.path().join("config.json").exists());
         assert!(!dir.path().join("recovery.json").exists());
+    }
+    #[test]
+    fn switching_in_fullscreen_restores_the_correct_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = WindowState::load(dir.path().join("window-state.json"), || {});
+        state.observe((420, 600), 1.0);
+        state.defer_fit(true);
+        assert!(state.needs_refit() && state.expanded());
+        state.transition(true, (1120, 640), (420, 600), 1.0);
+        assert!(!state.needs_refit());
+        state.observe((1120, 640), 1.0);
+        assert_eq!(state.desired(false), Dimensions::new(420.0, 600.0));
+        assert_eq!(state.desired(true), Dimensions::new(1120.0, 640.0));
     }
     #[test]
     fn programmatic_and_late_events_preserve_both_modes() {

@@ -116,6 +116,7 @@ jobs:
         run: |
           gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
           grep -q '\.exe$' assets.txt
+          grep -q '\.msi$' assets.txt
           grep -q 'aarch64.*\.dmg$' assets.txt
           grep -q 'x64.*\.dmg$' assets.txt
           gh release edit "$TAG" --draft=false

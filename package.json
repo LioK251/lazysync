@@ -1,6 +1,6 @@
 {
   "name": "lazysync",
-  "version": "0.2.8",
+  "version": "0.2.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,7 +17,7 @@
     "@tauri-apps/api": "^2.8.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "diff": "^9.0.0",
-    "highlight.js": "^11.12.0",
+    "shiki": "^4.6.1",
     "svelte": "^5.38.0"
   },
   "devDependencies": {
